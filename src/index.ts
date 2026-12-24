@@ -15,6 +15,8 @@ import { guidedRpc } from "./guided-rpc.ts"
 import { createGuidedWorkflows } from "./guided-workflows.ts"
 import { createCommandVerification } from "./command-verification.ts"
 import { commandVerificationRpc } from "./command-verification-rpc.ts"
+import { createWorkflowHistory } from "./workflow-history.ts"
+import { workflowHistoryRpc } from "./workflow-history-rpc.ts"
 
 import { AGENT_IDS, parseOptions, type PluginSnapshot } from "./shared/types.ts"
 
@@ -79,6 +81,25 @@ export default Plugin.define({
     let workflowRegistration: ScopedRegistration | undefined
     let guidedRegistration: ScopedRegistration | undefined
     let commandVerificationRegistration: { dispose(): Promise<void> } | undefined
+    let historyRegistration: ScopedRegistration | undefined
+    const historyKey = `workflow-history/v1/${encodeURIComponent(context.location.directory)}`
+    // Official plugin storage is JSON and plugin-namespaced. The additional key
+    // scope prevents one project's archive from being opened in another project.
+    // @opencode/plugin/dist/promise/storage.d.ts
+    const history = createWorkflowHistory({
+      directory: context.location.directory,
+      read: () => context.storage.get(historyKey),
+      write: (value) => context.storage.set(historyKey, JSON.parse(JSON.stringify(value))),
+      session: (sessionID) =>
+        context.session.get(
+          { sessionID: sessionID as SessionID },
+          { signal: AbortSignal.timeout(10_000) },
+        ),
+      changed: async (sessionID) => {
+        await historyRegistration?.events.emit("changed", { sessionID })
+      },
+    })
+    await history.initialize()
     const desktop = createDesktopControls({
       directory: context.location.directory,
       session,
@@ -104,6 +125,7 @@ export default Plugin.define({
       session,
       draft: (sessionID, draftID, signal) => workflow.get({ sessionID, draftID }, signal),
       engine,
+      history,
       changed: async (sessionID) => {
         await guidedRegistration?.events.emit("changed", { sessionID })
       },
@@ -145,8 +167,14 @@ export default Plugin.define({
       } catch (error) {
         failure ??= error
       }
+      try {
+        await history.flush()
+      } catch (error) {
+        failure ??= error
+      }
       for (const registration of [
         routingRegistration,
+        historyRegistration,
         commandVerificationRegistration,
         guidedRegistration,
         workflowRegistration,
@@ -205,6 +233,13 @@ export default Plugin.define({
           desktopReply(() => commandVerification.prepare(input, call.signal)),
         status: (input, call) => desktopReply(() => commandVerification.status(input, call.signal)),
         cancel: (input, call) => desktopReply(() => commandVerification.cancel(input, call.signal)),
+      })
+      historyRegistration = await context.rpc.register(workflowHistoryRpc, {
+        state: (input, call) => desktopReply(() => history.state(input, call.signal)),
+        settings: (input, call) => desktopReply(() => history.settings(input, call.signal)),
+        remove: (input, call) => desktopReply(() => history.remove(input, call.signal)),
+        clear: (input, call) => desktopReply(() => history.clear(input, call.signal)),
+        reset: (input, call) => desktopReply(() => history.reset(input, call.signal)),
       })
       const registration = await context.rpc.register(routingRpc, {
         models: async (input, call) =>

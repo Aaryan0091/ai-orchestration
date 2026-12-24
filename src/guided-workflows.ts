@@ -37,7 +37,13 @@ interface GuidedHost {
   engine: Pick<
     ReturnType<typeof createExecutionEngine>,
     "preview" | "start" | "discard" | "status" | "cancel"
-  >
+  > & { subscribe?: ReturnType<typeof createExecutionEngine>["subscribe"] }
+  history?: {
+    record(input: {
+      workflow: GuidedWorkflow
+      runs: { stepID: string; run: TaskRun }[]
+    }): Promise<void>
+  }
   changed(sessionID: string): Promise<void>
   now?: () => number
   id?: () => string
@@ -158,10 +164,31 @@ export function createGuidedWorkflows(host: GuidedHost) {
 
   async function notify(sessionID: string) {
     if (disposed) return
+    for (const record of workflows.values())
+      if (record.view.sessionID === sessionID) void archive(record).catch(() => undefined)
     try {
       await host.changed(sessionID)
     } catch {
       // An event is a UI hint, not part of the approval; it must never replay a mutation.
+    }
+  }
+
+  async function archive(record: WorkflowRecord) {
+    if (!host.history) return
+    const runs: { stepID: string; run: TaskRun }[] = []
+    for (const [stepID, engineID] of record.engineRuns) {
+      try {
+        runs.push({ stepID, run: host.engine.status(engineID) })
+      } catch {
+        // An evicted live result cannot be reconstructed or replayed for history.
+      }
+    }
+    try {
+      // Only the history service's bounded allowlisted projection is persisted.
+      await host.history.record({ workflow: structuredClone(record.view), runs })
+    } catch {
+      // The history service exposes storage warnings independently of execution.
+      // A failed write must never repeat a model request or command.
     }
   }
 
@@ -298,6 +325,15 @@ export function createGuidedWorkflows(host: GuidedHost) {
     return stopping
   }
 
+  const unsubscribe = host.engine.subscribe?.(async (run) => {
+    if (disposed) return
+    for (const record of workflows.values()) {
+      if (![...record.engineRuns.values()].includes(run.id)) continue
+      refresh(record)
+      await notify(record.view.sessionID)
+    }
+  })
+
   return {
     async state(raw: unknown, signal?: AbortSignal): Promise<GuidedState> {
       const sessionID = identifier(object(raw, ["sessionID"]).sessionID)
@@ -307,6 +343,7 @@ export function createGuidedWorkflows(host: GuidedHost) {
         .filter(({ view }) => view.sessionID === sessionID)
         .reverse()
       for (const record of visible) refresh(record)
+      for (const record of visible) void archive(record).catch(() => undefined)
       return { sessionID, directory, workflows: visible.map(({ view }) => structuredClone(view)) }
     },
 
@@ -427,6 +464,7 @@ export function createGuidedWorkflows(host: GuidedHost) {
       delete step.commandResult
       step.state = "starting"
       record.view.state = "running"
+      await notify(sessionID)
       let planID: string | undefined
       try {
         const model = parseSelection(review.model)
@@ -626,12 +664,24 @@ export function createGuidedWorkflows(host: GuidedHost) {
     async dispose() {
       if (disposed) return
       disposed = true
+      unsubscribe?.()
+      const beforeStop = [...workflows.values()].map((record) => {
+        refresh(record)
+        return archive(record)
+      })
       const ownedRuns = [...workflows.values()].flatMap(({ view, engineRuns }) =>
         view.steps.filter(isActive).flatMap((step) => engineRuns.get(step.id) ?? []),
       )
       reviews.clear()
-      workflows.clear()
+      // Persistence may be slow or unavailable; never delay an owned-session stop
+      // behind a storage write. The immutable pre-stop observations are queued.
       await Promise.allSettled(ownedRuns.map(requestStop))
+      const afterStop = [...workflows.values()].map((record) => {
+        refresh(record)
+        return archive(record)
+      })
+      await Promise.allSettled([...beforeStop, ...afterStop])
+      workflows.clear()
     },
   }
 }

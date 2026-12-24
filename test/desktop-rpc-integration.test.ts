@@ -309,6 +309,7 @@ test("server contract wiring: chat proposes, trusted desktop approval saves mode
   expect(f.disposed).toContain("ai-orchestration.workflow")
   expect(f.disposed).toContain("ai-orchestration.guided")
   expect(f.disposed).toContain("ai-orchestration.command-verification")
+  expect(f.disposed).toContain("ai-orchestration.workflow-history")
   expect(f.disposed).toContain("ai-orchestration.routing")
   expect(f.disposed).toContain("retry")
 })

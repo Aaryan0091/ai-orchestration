@@ -163,6 +163,7 @@ test("server releases each registration and retry guard on registration failure 
     "ai-orchestration.workflow",
     "ai-orchestration.guided",
     "ai-orchestration.command-verification",
+    "ai-orchestration.workflow-history",
     "ai-orchestration.routing",
     null,
   ]) {
@@ -210,12 +211,18 @@ test("server releases each registration and retry guard on registration failure 
     expect(disposed).toEqual([
       ...(!failRegistration ? ["ai-orchestration.routing"] : []),
       ...(!failRegistration || failRegistration === "ai-orchestration.routing"
+        ? ["ai-orchestration.workflow-history"]
+        : []),
+      ...(!failRegistration ||
+      ["ai-orchestration.routing", "ai-orchestration.workflow-history"].includes(failRegistration)
         ? ["ai-orchestration.command-verification"]
         : []),
       ...(!failRegistration ||
-      ["ai-orchestration.routing", "ai-orchestration.command-verification"].includes(
-        failRegistration,
-      )
+      [
+        "ai-orchestration.routing",
+        "ai-orchestration.workflow-history",
+        "ai-orchestration.command-verification",
+      ].includes(failRegistration)
         ? ["ai-orchestration.guided"]
         : []),
       ...(!["ai-orchestration.desktop", "ai-orchestration.workflow"].includes(
