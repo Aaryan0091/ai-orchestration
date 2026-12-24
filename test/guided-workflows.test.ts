@@ -4,6 +4,7 @@ import { createGuidedWorkflows } from "../src/guided-workflows.ts"
 import { type SpecialistReport, validateHandoff } from "../src/handoffs.ts"
 import type { WorkflowDraft } from "../src/workflow-rpc.ts"
 import type { VerificationSpec } from "../src/verification.ts"
+import type { GuidedWorkflow } from "../src/guided-rpc.ts"
 
 const directory = "/guided-workflow-test"
 const sessionID = "chat-a"
@@ -52,6 +53,9 @@ function fixture() {
   }
   const plans = new Map<string, ExecutionPlan>()
   const runs = new Map<string, TaskRun>()
+  const observers = new Set<(run: TaskRun) => void | Promise<void>>()
+  const archived: { workflow: GuidedWorkflow; runs: { stepID: string; run: TaskRun }[] }[] = []
+  let historyUnavailable = false
   const calls = {
     preview: [] as ExecutionRequest[],
     start: [] as string[],
@@ -70,7 +74,19 @@ function fixture() {
     session: async () => ({ location: { directory: location } }),
     draft: async () => draft,
     changed: async () => {},
+    history: {
+      async record(snapshot) {
+        if (historyUnavailable) throw new Error("Storage unavailable")
+        archived.push(structuredClone(snapshot))
+      },
+    },
     engine: {
+      subscribe(observer) {
+        observers.add(observer)
+        return () => {
+          observers.delete(observer)
+        }
+      },
       async preview(request) {
         calls.preview.push(structuredClone(request))
         enteredPreview.resolve()
@@ -167,6 +183,15 @@ function fixture() {
     calls,
     plans,
     runs,
+    archived,
+    async emitRun(runID: string) {
+      await Promise.all(
+        [...observers].map((observer) => observer(structuredClone(runs.get(runID)!))),
+      )
+    },
+    failHistory: () => {
+      historyUnavailable = true
+    },
     move: () => {
       location = "/other-project"
     },
@@ -187,6 +212,49 @@ function fixture() {
 }
 
 describe("guided workflows", () => {
+  test("history captures child provenance and completion without a state poll", async () => {
+    const f = fixture()
+    const workflowID = await f.begin()
+    const review = await f.review(workflowID, "inspect")
+    await f.approve(review.id)
+    const engineID = f.calls.start[0]!
+    f.runs.get(engineID)!.attempts.push({
+      model: { providerID: "provider", id: "one", variant: "low" },
+      sessionID: "child-history-only",
+    })
+    await f.emitRun(engineID)
+    expect(f.archived.at(-1)?.runs[0]?.run.attempts[0]?.sessionID).toBe("child-history-only")
+    f.finish(engineID, "HISTORY_COMPLETED")
+    await f.emitRun(engineID)
+    expect(f.archived.at(-1)?.workflow.steps[0]).toMatchObject({
+      state: "completed",
+      summary: "HISTORY_COMPLETED",
+    })
+    expect(f.calls.start).toHaveLength(1)
+  })
+
+  test("history failures cannot replay execution and disposal captures before clearing live state", async () => {
+    const f = fixture()
+    const workflowID = await f.begin()
+    const review = await f.review(workflowID, "inspect")
+    await f.approve(review.id)
+    const engineID = f.calls.start[0]!
+    f.finish(engineID, "FINAL_HISTORY")
+    await f.api.dispose()
+    expect(f.archived.at(-1)?.workflow.steps[0]?.summary).toBe("FINAL_HISTORY")
+    expect(f.calls.start).toHaveLength(1)
+
+    const unavailable = fixture()
+    unavailable.failHistory()
+    const id = await unavailable.begin()
+    const approval = await unavailable.review(id, "inspect")
+    await unavailable.approve(approval.id)
+    expect(unavailable.calls.start).toHaveLength(1)
+    unavailable.finish(unavailable.calls.start[0]!, "NO_REPLAY")
+    await unavailable.emitRun(unavailable.calls.start[0]!)
+    expect(unavailable.calls.start).toHaveLength(1)
+  })
+
   test("trusted expected text is frozen in review; local equality passes without model evidence", async () => {
     const f = fixture()
     const id = await f.begin()

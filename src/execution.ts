@@ -187,8 +187,19 @@ export function createExecutionEngine(host: ExecutionHost) {
   const controllers = new Map<string, AbortController>()
   const pendingCreations = new Map<string, Promise<string>>()
   const interruptions = new Map<string, Promise<void>>()
+  const observers = new Set<(run: TaskRun) => void | Promise<void>>()
   const now = host.now ?? Date.now
   const id = host.id ?? (() => crypto.randomUUID())
+  function publish(run: TaskRun) {
+    for (const observer of observers) {
+      try {
+        // Observation cannot authorize, replay, or change the outcome of execution.
+        void Promise.resolve(observer(clone(run))).catch(() => undefined)
+      } catch {
+        // History/notification failures never become provider retry decisions.
+      }
+    }
+  }
   function interrupt(sessionID: string) {
     const existing = interruptions.get(sessionID)
     if (existing) return existing
@@ -210,6 +221,8 @@ export function createExecutionEngine(host: ExecutionHost) {
     } catch (error) {
       run.state = "stopping"
       run.result = `Stop not confirmed for session ${run.attempts.at(-1)?.sessionID ?? "unknown"}: ${error instanceof Error ? error.message : "interruption failed"}. Check that session manually; no retries will run.`
+    } finally {
+      publish(run)
     }
   }
 
@@ -381,6 +394,7 @@ export function createExecutionEngine(host: ExecutionHost) {
         pendingCreations.set(run.id, creating)
         try {
           attempt.sessionID = await creating
+          publish(run)
         } finally {
           pendingCreations.delete(run.id)
         }
@@ -429,6 +443,7 @@ export function createExecutionEngine(host: ExecutionHost) {
       }
     } finally {
       controllers.delete(run.id)
+      publish(run)
     }
   }
 
@@ -462,6 +477,7 @@ export function createExecutionEngine(host: ExecutionHost) {
     plans.delete(planID)
     const run: TaskRun = { id: plan.id, state: "running", plan: clone(plan), attempts: [] }
     runs.set(run.id, run)
+    publish(run)
     const controller = new AbortController()
     controllers.set(run.id, controller)
     const timeout = setTimeout(
@@ -482,11 +498,19 @@ export function createExecutionEngine(host: ExecutionHost) {
     if (run.state !== "running" && run.state !== "stopping") return clone(run)
     controllers.get(runID)?.abort(new Error("Cancelled by user."))
     run.state = "stopping"
+    publish(run)
     await confirmStopped(run)
     return clone(run)
   }
 
   return {
+    /** Local observers receive immutable snapshots, never dispatch capabilities. */
+    subscribe(observer: (run: TaskRun) => void | Promise<void>) {
+      observers.add(observer)
+      return () => {
+        observers.delete(observer)
+      }
+    },
     preview,
     previewRouting(request: ExecutionRequest) {
       return createWorkflowRoutingResolver()(request)

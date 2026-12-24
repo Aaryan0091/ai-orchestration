@@ -5,8 +5,9 @@ import { createGuidedControls, GuidedWorkflowRuns } from "./gui-guided-workflows
 import { draftCanRun } from "./gui-guided-controller.ts"
 import { createWorkflowActions, matchesWorkflowEvent } from "./gui-workflow-controller.ts"
 import { type WorkflowDraft, workflowRpc } from "./workflow-rpc.ts"
+import { WorkflowHistory } from "./gui-workflow-history.tsx"
 
-export const workflowStyles = `.oc-workflow-draft-title,.oc-workflow-steps li{overflow-wrap:anywhere}.oc-workflow-steps{margin:12px 0;padding-inline-start:26px}.oc-workflow-steps li{padding:10px 8px;margin-bottom:8px;border-inline-start:3px solid #a8f5e9}.oc-workflow-steps p{margin:3px 0}.oc-workflow-steps dt{font-weight:600}.oc-workflow-steps dd{margin:0 0 4px}`
+export const workflowStyles = `.oc-workflow-draft-title,.oc-workflow-steps li{overflow-wrap:anywhere}.oc-workflow-steps{margin:12px 0;padding-inline-start:26px}.oc-workflow-steps li{padding:10px 8px;margin-bottom:8px;border-inline-start:3px solid #a8f5e9}.oc-workflow-steps p{margin:3px 0}.oc-workflow-steps dt{font-weight:600}.oc-workflow-steps dd{margin:0 0 4px}.oc-history-entry{padding:12px 0}.oc-history-entry summary{cursor:pointer;overflow-wrap:anywhere}.oc-history-report{white-space:pre-wrap;overflow-wrap:anywhere}`
 
 type WorkflowView = {
   active(): boolean
@@ -277,6 +278,7 @@ export function WorkflowDrafts(props: {
         </For>
       </section>
       <GuidedWorkflowRuns ctx={ctx} controls={guided} />
+      <WorkflowHistory {...props} />
     </>
   )
 }
